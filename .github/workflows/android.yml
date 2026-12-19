@@ -118,16 +118,17 @@ jobs:
           cp "$raw_apk" "app/build/outputs/apk/$apk_name"
           echo "tag=$tag_name" >> "$GITHUB_OUTPUT"
           echo "apk=android/app/build/outputs/apk/$apk_name" >> "$GITHUB_OUTPUT"
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.build.outputs.tag }}
-          name: Husky Android (${{ steps.build.outputs.tag }})
-          body_path: android/RELEASE_NOTES.md
-          make_latest: false
-          prerelease: true
-          files: |
-            ${{ steps.build.outputs.apk }}
+      - name: Upload APK before publishing the immutable prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.build.outputs.tag }}
+          APK: ${{ steps.build.outputs.apk }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" --verify-tag --draft --prerelease --latest=false \
+            --title "Husky Android ($TAG)" --notes-file android/RELEASE_NOTES.md
+          gh release upload "$TAG" "$APK"
+          gh release edit "$TAG" --draft=false --prerelease --latest=false
 
   play-internal:
     if: startsWith(github.ref, 'refs/tags/android-v') && vars.HUSKY_PLAY_INTERNAL_ENABLED == 'true'
