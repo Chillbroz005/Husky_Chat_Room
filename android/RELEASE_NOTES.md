@@ -1,4 +1,1 @@
-- Take an optional tour from Welcome, the ⋮ menu or Help & FAQ.
-- Practice formatting a message without sending it.
-- Name changes no longer appear in chat.
-- Room owners can turn join and leave notices on separately. Both start off.
+- Husky Beta can be installed alongside Husky.

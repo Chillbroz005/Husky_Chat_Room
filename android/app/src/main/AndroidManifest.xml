@@ -9,7 +9,7 @@
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:enableOnBackInvokedCallback="true"
         android:icon="@drawable/ic_husky"
-        android:label="Husky"
+        android:label="${huskyName}"
         android:theme="@style/Theme.Husky"
         android:usesCleartextTraffic="false">
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize">
@@ -28,7 +28,7 @@
         </service>
         <provider
             android:name=".ApkFileProvider"
-            android:authorities="com.chillbroz.huskychat.apkprovider"
+            android:authorities="${applicationId}.apkprovider"
             android:exported="false"
             android:grantUriPermissions="true" />
     </application>

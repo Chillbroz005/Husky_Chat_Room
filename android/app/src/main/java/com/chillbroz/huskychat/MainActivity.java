@@ -4277,6 +4277,8 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private static final boolean BETA_BUILD = BuildConfig.APPLICATION_ID.endsWith(".beta");
+
     private void checkForUpdates(boolean silent) {
         if (silent && checkedUpdates) return;
         checkedUpdates = true;
@@ -4284,7 +4286,7 @@ public final class MainActivity extends Activity {
         requests.execute(() -> {
             HttpsURLConnection conn = null;
             try {
-                conn = (HttpsURLConnection) URI.create("https://api.github.com/repos/Chillbroz005/Husky_Chat_Room/releases/latest")
+                conn = (HttpsURLConnection) URI.create("https://api.github.com/repos/Chillbroz005/Husky_Chat_Room/releases" + (BETA_BUILD ? "?per_page=30" : "/latest"))
                     .toURL().openConnection();
                 conn.setRequestMethod("GET");
                 conn.setConnectTimeout(8000);
@@ -4302,24 +4304,27 @@ public final class MainActivity extends Activity {
                     int n;
                     while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
                 }
-                JSONObject release = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
-                String tag = release.optString("tag_name", "");
-                int remoteCode = parseReleaseVersionCode(tag);
-                String apkUrl = "";
-                JSONArray assets = release.optJSONArray("assets");
-                if (assets != null) {
-                    for (int i = 0; i < assets.length(); i++) {
-                        JSONObject a = assets.optJSONObject(i);
-                        if (a == null) continue;
-                        String name = a.optString("name", "").toLowerCase(Locale.ROOT);
-                        if (name.endsWith(".apk")) {
-                            apkUrl = a.optString("browser_download_url", "");
-                            if (name.contains("release")) break;
-                        }
+                String response = new String(out.toByteArray(), StandardCharsets.UTF_8);
+                JSONArray releases = BETA_BUILD ? new JSONArray(response) : new JSONArray().put(new JSONObject(response));
+                int remoteCode = 0;
+                String apkUrl = "", versionTag = "", notes = "";
+                for (int i = 0; i < releases.length(); i++) {
+                    JSONObject release = releases.getJSONObject(i);
+                    String candidate = release.optString("tag_name");
+                    int version = parseReleaseVersionCode(candidate);
+                    JSONArray assets = release.optJSONArray("assets");
+                    if (release.optBoolean("draft") || version <= remoteCode || assets == null) continue;
+                    for (int j = 0; j < assets.length(); j++) {
+                        JSONObject asset = assets.getJSONObject(j);
+                        if (!asset.optString("name").endsWith(BETA_BUILD ? "-beta.apk" : ".apk")) continue;
+                        apkUrl = asset.optString("browser_download_url");
+                        versionTag = candidate;
+                        remoteCode = version;
+                        notes = release.optString("body").trim();
+                        break;
                     }
                 }
-                final String finalUrl = apkUrl;
-                String notes = release.optString("body", "").trim();
+                final String tag = versionTag, finalUrl = apkUrl;
                 final String highlights = notes.isEmpty() ? "" : "\n\n" + notes;
                 final int finalCode = remoteCode;
                 main.post(() -> {
@@ -4431,7 +4436,7 @@ public final class MainActivity extends Activity {
 
     private static int parseReleaseVersionCode(String tag) {
         if (tag == null) return 0;
-        Matcher m = Pattern.compile("^android-v(\\d+)\\.(\\d+)\\.(\\d+)$").matcher(tag.trim());
+        Matcher m = Pattern.compile((BETA_BUILD ? "^husky-beta-v" : "^android-v") + "(\\d+)\\.(\\d+)\\.(\\d+)$").matcher(tag.trim());
         if (!m.matches()) return 0;
         try {
             int major = Integer.parseInt(m.group(1));
