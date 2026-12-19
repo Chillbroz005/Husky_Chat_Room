@@ -7,7 +7,7 @@ on:
       - 'android/**'
       - 'legal/**'
       - '.github/workflows/android.yml'
-    tags: ['android-v*', 'android10-v*']
+    tags: ['android-v*', 'android10-v*', 'husky-beta-v*']
   pull_request:
     paths:
       - 'android/**'
@@ -50,7 +50,7 @@ jobs:
           if-no-files-found: error
 
   github-release:
-    if: startsWith(github.ref, 'refs/tags/android10-v')
+    if: startsWith(github.ref, 'refs/tags/android10-v') || startsWith(github.ref, 'refs/tags/husky-beta-v')
     needs: android
     runs-on: ubuntu-latest
     permissions:
@@ -82,25 +82,39 @@ jobs:
         run: |
           set -euo pipefail
           tag_name="$GITHUB_REF_NAME"
-          if [[ ! "$tag_name" =~ ^android10-v(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]; then
+          channel=android10
+          beta=false
+          if [[ "$tag_name" == husky-beta-v* ]]; then
+            channel=beta
+            beta=true
+          fi
+          version_name="${tag_name#android10-v}"
+          if [[ "$beta" == true ]]; then version_name="${tag_name#husky-beta-v}"; fi
+          if [[ ! "$version_name" =~ ^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]; then
             echo "Invalid version tag: $tag_name" >&2
             exit 1
           fi
-          version_name="${tag_name#android10-v}"
           version_code=$((BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3]))
           if [[ -n "${KEYSTORE_BASE64:-}" ]]; then
             export HUSKY_UPLOAD_KEYSTORE
             HUSKY_UPLOAD_KEYSTORE="$(mktemp "$RUNNER_TEMP/husky-upload.XXXXXX")"
             trap 'rm -f "$HUSKY_UPLOAD_KEYSTORE"' EXIT
             printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$HUSKY_UPLOAD_KEYSTORE"
-            gradle --no-daemon :app:assembleRelease "-PhuskyBackendUrl=$HUSKY_BACKEND_URL" \
+            gradle --no-daemon :app:assembleRelease "-PhuskyBeta=$beta" "-PhuskyBackendUrl=$HUSKY_BACKEND_URL" \
               "-PhuskyVersionCode=$version_code" "-PhuskyVersionName=$version_name"
             raw_apk="app/build/outputs/apk/release/app-release.apk"
           else
             echo 'A signing key is required for Android 10 updates.' >&2
             exit 1
           fi
-          apk_name="Husky-v${version_name}-android10.apk"
+          apk_name="Husky-v${version_name}-${channel}.apk"
+          if [[ "$beta" == true ]]; then
+            tools="$ANDROID_HOME/build-tools/36.0.0"
+            "$tools/aapt" dump badging "$raw_apk" > "$RUNNER_TEMP/beta-manifest.txt"
+            grep -F "package: name='com.chillbroz.huskychat.beta'" "$RUNNER_TEMP/beta-manifest.txt"
+            grep -F "sdkVersion:'29'" "$RUNNER_TEMP/beta-manifest.txt"
+            "$tools/apksigner" verify --print-certs "$raw_apk" | grep -F 'Signer #1 certificate SHA-256 digest: 4d2848568f1997a986ef205c312b9a935b5b440f421fa5e0ebca77d58cbfb701'
+          fi
           cp "$raw_apk" "app/build/outputs/apk/$apk_name"
           echo "tag=$tag_name" >> "$GITHUB_OUTPUT"
           echo "apk=android/app/build/outputs/apk/$apk_name" >> "$GITHUB_OUTPUT"

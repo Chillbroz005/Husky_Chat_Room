@@ -10,7 +10,7 @@ import java.io.File;
 import java.io.FileNotFoundException;
 
 public final class ApkFileProvider extends ContentProvider {
-    static final String AUTHORITY = "com.chillbroz.huskychat.apkprovider";
+    static final String AUTHORITY = BuildConfig.APPLICATION_ID + ".apkprovider";
 
     @Override public boolean onCreate() { return true; }
 

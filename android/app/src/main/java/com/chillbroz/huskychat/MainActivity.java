@@ -4277,6 +4277,8 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private static final boolean BETA_BUILD = BuildConfig.APPLICATION_ID.endsWith(".beta");
+
     private void checkForUpdates(boolean silent) {
         if (silent && checkedUpdates) return;
         checkedUpdates = true;
@@ -4313,7 +4315,7 @@ public final class MainActivity extends Activity {
                     if (release.optBoolean("draft") || version <= remoteCode || assets == null) continue;
                     for (int j = 0; j < assets.length(); j++) {
                         JSONObject asset = assets.getJSONObject(j);
-                        if (!asset.optString("name").endsWith("-android10.apk")) continue;
+                        if (!asset.optString("name").endsWith(BETA_BUILD ? "-beta.apk" : "-android10.apk")) continue;
                         apkUrl = asset.optString("browser_download_url");
                         versionTag = candidate;
                         remoteCode = version;
@@ -4433,7 +4435,7 @@ public final class MainActivity extends Activity {
 
     private static int parseReleaseVersionCode(String tag) {
         if (tag == null) return 0;
-        Matcher m = Pattern.compile("^android10-v(\\d+)\\.(\\d+)\\.(\\d+)$").matcher(tag.trim());
+        Matcher m = Pattern.compile((BETA_BUILD ? "^husky-beta-v" : "^android10-v") + "(\\d+)\\.(\\d+)\\.(\\d+)$").matcher(tag.trim());
         if (!m.matches()) return 0;
         try {
             int major = Integer.parseInt(m.group(1));

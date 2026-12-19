@@ -2,6 +2,7 @@ plugins {
     id 'com.android.application' version '8.13.2'
 }
 
+def betaBuild = providers.gradleProperty('huskyBeta').orElse('false').get().toBoolean()
 android {
     namespace 'com.chillbroz.huskychat'
     compileSdk 36
@@ -21,7 +22,8 @@ android {
     }
 
     defaultConfig {
-        applicationId 'com.chillbroz.huskychat'
+        applicationId (betaBuild ? 'com.chillbroz.huskychat.beta' : 'com.chillbroz.huskychat')
+        manifestPlaceholders = [huskyName: betaBuild ? 'Husky Beta' : 'Husky']
         minSdk 29
         targetSdk 36
         versionCode providers.gradleProperty('huskyVersionCode').orElse('4').get().toInteger()
@@ -49,9 +51,9 @@ def firebaseFile = file('google-services.json')
 if (!firebaseConfig && firebaseFile.exists()) firebaseConfig = firebaseFile.getText('UTF-8')
 if (firebaseConfig) {
     def config = new groovy.json.JsonSlurper().parseText(firebaseConfig)
-    def client = config.client.find { it.client_info.android_client_info.package_name == 'com.chillbroz.huskychat' }
-    if (!client) throw new GradleException('Firebase config does not contain com.chillbroz.huskychat')
-    android.defaultConfig {
+    def client = config.client.find { it.client_info.android_client_info.package_name == android.defaultConfig.applicationId }
+    if (!client && !betaBuild) throw new GradleException('Firebase config does not contain com.chillbroz.huskychat')
+    if (client) android.defaultConfig {
         resValue 'string', 'google_app_id', client.client_info.mobilesdk_app_id
         resValue 'string', 'google_api_key', client.api_key[0].current_key
         resValue 'string', 'gcm_defaultSenderId', config.project_info.project_number
