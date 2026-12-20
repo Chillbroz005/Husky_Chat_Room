@@ -1141,7 +1141,7 @@ test('legacy rename events stay hidden in chat history without hiding normal mes
 });
 
 test('master deletes without joining and private moderation never enters room activity', {skip:!DatabaseSync}, async()=>{
-  const DB=createTestDb(),env={DB,SESSION_SECRET:secret,MASTER_ADMIN_CODE:'test-master'};
+  const DB=createTestDb(),env={DB,SESSION_SECRET:secret,D1_DATABASE_SYNC_ID:'test-master'};
   // Simulate an existing Pages database awaiting migration 0017.
   await DB.prepare('DROP TABLE master_activity').run();
   const call=(path,method='GET',body,cookie='',master='',admin='')=>onRequest({
@@ -1161,9 +1161,9 @@ test('master deletes without joining and private moderation never enters room ac
   const before=await readOwner();
   assert.equal((await call(endpoint,'DELETE')).status,403);
   assert.equal((await call(endpoint,'DELETE',undefined,'','wrong')).status,403);
-  const dashboard=await call('master','GET',undefined,'',env.MASTER_ADMIN_CODE);
+  const dashboard=await call('master','GET',undefined,'',env.D1_DATABASE_SYNC_ID);
   const cookie=cookieHeader(dashboard);
-  const master=(url,method,body)=>call(url,method,body,cookie,env.MASTER_ADMIN_CODE);
+  const master=(url,method,body)=>call(url,method,body,cookie,env.D1_DATABASE_SYNC_ID);
   const first=await (await master(path)).json();
   assert.equal(first.masterActivity[0].text,'Viewed room');
   assert.equal((await master(endpoint,'DELETE')).status,200);
