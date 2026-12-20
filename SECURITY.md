@@ -30,4 +30,4 @@ New room passwords require at least eight characters in both the browser and API
 - Check the browser console/network panel for CSP violations across room creation, chat, Google Fonts, and GIF/sticker search.
 - Verify error responses do not expose exception messages.
 - Test mobile layout, keyboard navigation, screen-reader labels, and image/media rendering after deployment.
-- Keep `SESSION_SECRET` and `MASTER_ADMIN_CODE` in Cloudflare secrets; never commit real values.
+- Keep `SESSION_SECRET` and `D1_DATABASE_SYNC_ID` in Cloudflare secrets. Never commit real values.

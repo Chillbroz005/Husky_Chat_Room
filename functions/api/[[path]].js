@@ -17,7 +17,7 @@ async function hasPrimaryKey(db,roomId,key){
  return !!primary&&await digest(key)===primary.key_hash;
 }
 async function admin(db,req,id,env){const v=visitor(req);if(!v)return false;if(isMaster(req,env))return true;if(await db.prepare('SELECT 1 FROM blocked WHERE room_id=? AND visitor_id=?').bind(id,v).first())return false;if(await db.prepare('SELECT 1 FROM room_admins WHERE room_id=? AND visitor_id=?').bind(id,`__invite_guest__:${v}`).first())return false;if(await db.prepare('SELECT 1 FROM room_admins WHERE room_id=? AND visitor_id=?').bind(id,`__member_only__:${v}`).first())return false;const key=req.headers.get('X-Admin-Key')||'';if(key){const row=await db.prepare('SELECT key_hash FROM room_admins WHERE room_id=? AND visitor_id=?').bind(id,v).first();if(row&&await digest(key)===row.key_hash)return true}else if(await db.prepare('SELECT 1 FROM room_admins WHERE room_id=? AND visitor_id=?').bind(id,v).first())return true;const account=await currentAccount(db,req);if(account){const owner=await db.prepare('SELECT creator_account_id FROM rooms WHERE id=?').bind(id).first();if(owner?.creator_account_id&&owner.creator_account_id===account.id)return true}return false}
-function isMaster(req,env){const expected=env.MASTER_ADMIN_CODE;const supplied=req.headers.get('X-Master-Code')||'';return !!expected&&supplied===expected}
+function isMaster(req,env){const expected=env.D1_DATABASE_SYNC_ID;const supplied=req.headers.get('X-Master-Code')||'';return !!expected&&supplied===expected}
 async function member(db,req,id){const v=visitor(req);if(!v)return null;return db.prepare('SELECT * FROM members WHERE room_id=? AND visitor_id=?').bind(id,v).first()}
 async function activity(db,id,text){await db.prepare('INSERT INTO activity(room_id,text,created_at) VALUES(?,?,?)').bind(id,text,now()).run()}
 // Existing Pages deployments may receive the API before migration 0017.
@@ -518,7 +518,7 @@ if(path.length===2&&method==='GET'){
    return json({ok:true,displayName});
   }
   if(path.length===3&&path[2]==='join'&&method==='POST'){
-   const b=await request.json(),v=visitor(request),credential=request.headers.get('X-Admin-Key')||'',joinMaster=master||!!env.MASTER_ADMIN_CODE&&credential===env.MASTER_ADMIN_CODE,account=await currentAccount(db,request),isOwner=!!account&&room.creator_account_id===account.id;
+   const b=await request.json(),v=visitor(request),credential=request.headers.get('X-Admin-Key')||'',joinMaster=master||!!env.D1_DATABASE_SYNC_ID&&credential===env.D1_DATABASE_SYNC_ID,account=await currentAccount(db,request),isOwner=!!account&&room.creator_account_id===account.id;
    const suppliedInvite=trim(b.inviteToken,128),inviteRow=suppliedInvite?await db.prepare('SELECT key_hash FROM room_admins WHERE room_id=? AND visitor_id=?').bind(id,'__invite_token__').first():null,inviteAuthorized=!!inviteRow&&constantTimeEqual(await digest(suppliedInvite),inviteRow.key_hash);
    if(suppliedInvite&&!inviteAuthorized)return fail('This invite link has been revoked or expired.',403);
    if(!v)return fail('Browser identity is missing.');

@@ -79,7 +79,7 @@ In **Workers & Pages → your Pages project → Settings → Variables and Secre
 | Name | Purpose |
 | --- | --- |
 | `SESSION_SECRET` | Required. Random secret of at least 32 characters used to sign server-issued browser sessions. Keep it private and separate from every other secret. |
-| `MASTER_ADMIN_CODE` | Private global administrator code. Anyone who has it can moderate active rooms and change room settings. |
+| `D1_DATABASE_SYNC_ID` | Private global administrator code. Store as a Pages secret, separate from the D1 database ID. Anyone who has it can moderate active rooms and change room settings. |
 | `HUSKY_DEVELOPER_KEY` | Optional Cloudflare Pages production secret for temporary Android screenshot access. Enter `dev:<key>` in the Android room-list search and submit it. Use a different random value from the master admin code. |
 | `GIPHY_API_KEY` | GIPHY API key for GIF and sticker search. |
 | `TELEGRAM_BOT_TOKEN` | Optional Telegram bot token for notifications and replies. |
