@@ -1139,3 +1139,44 @@ test('legacy rename events stay hidden in chat history without hiding normal mes
     assert.deepEqual((await thread.json()).messages.filter(m=>m.text===text).map(m=>m.kind),['text']);
   }
 });
+
+test('master deletes without joining and private moderation never enters room activity', {skip:!DatabaseSync}, async()=>{
+  const DB=createTestDb(),env={DB,SESSION_SECRET:secret,MASTER_ADMIN_CODE:'test-master'};
+  // Simulate an existing Pages database awaiting migration 0017.
+  await DB.prepare('DROP TABLE master_activity').run();
+  const call=(path,method='GET',body,cookie='',master='',admin='')=>onRequest({
+    request:new Request('https://example.test/api/'+path,{
+      method,headers:{'content-type':'application/json',Cookie:cookie,'X-Master-Code':master,'X-Admin-Key':admin},
+      body:body===undefined?undefined:JSON.stringify(body)
+    }),env
+  });
+  const created=await call('rooms','POST',{name:'Private audit',expiresMinutes:60,creatorName:'Owner'});
+  const owner=cookieHeader(created),{room,adminKey}=await created.json(),path='rooms/'+room.id;
+  const joined=await call(path+'/join','POST',{displayName:'Guest'});
+  const guest=cookieHeader(joined),targetId=joined.headers.get('X-Husky-Visitor-Id');
+  assert.equal((await call(path+'/messages','POST',{text:'remove me'},guest)).status,201);
+  const {id}=await DB.prepare("SELECT id FROM messages WHERE text='remove me'").first();
+  const endpoint=path+'/messages/'+id;
+  const readOwner=async()=> (await call(path,'GET',undefined,owner,'',adminKey)).json();
+  const before=await readOwner();
+  assert.equal((await call(endpoint,'DELETE')).status,403);
+  assert.equal((await call(endpoint,'DELETE',undefined,'','wrong')).status,403);
+  const dashboard=await call('master','GET',undefined,'',env.MASTER_ADMIN_CODE);
+  const cookie=cookieHeader(dashboard);
+  const master=(url,method,body)=>call(url,method,body,cookie,env.MASTER_ADMIN_CODE);
+  const first=await (await master(path)).json();
+  assert.equal(first.masterActivity[0].text,'Viewed room');
+  assert.equal((await master(endpoint,'DELETE')).status,200);
+  assert.equal((await master(endpoint,'DELETE')).status,404);
+  assert.equal((await master(path+'/mute','POST',{targetId})).status,200);
+  const after=await readOwner();
+  assert.deepEqual(after.activity,before.activity);
+  assert.equal('masterActivity' in after,false);
+  assert.equal('masterActivity' in await (await call(path,'GET',undefined,guest)).json(),false);
+  assert.deepEqual(after.messages.map(m=>m.id),before.messages.filter(m=>m.id!==id).map(m=>m.id));
+  assert.equal(after.members.length,2);
+  const {masterActivity}=await (await master(path)).json();
+  assert.equal(masterActivity.filter(a=>a.text==='Deleted message #'+id).length,1);
+  assert.ok(masterActivity.some(a=>a.text.includes('muted')));
+  assert.ok(!JSON.stringify(masterActivity).includes('remove me'));
+});

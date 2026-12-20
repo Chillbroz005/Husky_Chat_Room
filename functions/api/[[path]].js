@@ -20,6 +20,20 @@ async function admin(db,req,id,env){const v=visitor(req);if(!v)return false;if(i
 function isMaster(req,env){const expected=env.MASTER_ADMIN_CODE;const supplied=req.headers.get('X-Master-Code')||'';return !!expected&&supplied===expected}
 async function member(db,req,id){const v=visitor(req);if(!v)return null;return db.prepare('SELECT * FROM members WHERE room_id=? AND visitor_id=?').bind(id,v).first()}
 async function activity(db,id,text){await db.prepare('INSERT INTO activity(room_id,text,created_at) VALUES(?,?,?)').bind(id,text,now()).run()}
+// Existing Pages deployments may receive the API before migration 0017.
+async function ensureMasterActivity(db){
+ if(await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='master_activity'").first())return;
+ await db.prepare(`CREATE TABLE IF NOT EXISTS master_activity (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  text TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+)`).run();
+ await db.prepare('CREATE INDEX IF NOT EXISTS master_activity_room ON master_activity(room_id,id)').run();
+}
+function masterActivity(db,id,text){
+ return db.prepare('INSERT INTO master_activity(room_id,text,created_at) VALUES(?,?,?)').bind(id,text,now());
+}
 async function roomEvent(db,id,text){await db.prepare("INSERT INTO messages(room_id,sender_id,display_name,kind,text,gif_url,created_at) VALUES(?, '', '', 'event', ?, '', ?)").bind(id,text,now()).run()}
 async function publicRoom(db,id){const r=await db.prepare('SELECT * FROM rooms WHERE id=? AND expires_at>?').bind(id,now()).first();if(!r)return null;const n=await db.prepare('SELECT COUNT(*) AS n FROM members WHERE room_id=?').bind(id).first();return safeRoom(r,n?.n||0)}
 function trim(v,max){return String(v||'').trim().slice(0,max)}
@@ -289,9 +303,14 @@ function replayMessage(receipt,payloadHash,senderId){
 
 async function roomThread(db,room,v,accountId,member,isYourRoom) {
  const {id}=room,master=member.isMaster,isAdmin=member.role==='admin';
+ let privateLog;
+ if(master){
+  await masterActivity(db,id,'Viewed room').run();
+  privateLog=await db.prepare('SELECT text,created_at AS createdAt FROM master_activity WHERE room_id=? ORDER BY id DESC LIMIT 100').bind(id).all();
+ }
  const activitySql=master?'SELECT text,created_at FROM activity WHERE room_id=? ORDER BY id':'SELECT text,created_at FROM activity WHERE room_id=? ORDER BY id DESC LIMIT 40';
  const [messagePage,members,activityRows,blockedRows]=await Promise.all([readRoomMessages(db,id,v,accountId,{master,room}),db.prepare('SELECT m.visitor_id,m.display_name,m.last_seen,ba.account_id AS member_account_id,CASE WHEN a.visitor_id IS NULL THEN 0 ELSE 1 END AS is_admin,CASE WHEN z.visitor_id IS NULL THEN 0 ELSE 1 END AS muted FROM members m LEFT JOIN browser_accounts ba ON ba.visitor_id=m.visitor_id LEFT JOIN room_admins a ON a.room_id=m.room_id AND a.visitor_id=m.visitor_id LEFT JOIN muted z ON z.room_id=m.room_id AND z.visitor_id=m.visitor_id WHERE m.room_id=? ORDER BY m.joined_at').bind(id).all(),isAdmin?db.prepare(activitySql).bind(id).all():Promise.resolve({results:[]}),master?db.prepare('SELECT visitor_id,created_at FROM blocked WHERE room_id=? ORDER BY created_at DESC').bind(id).all():Promise.resolve({results:[]})]);
- return {idempotentSend:true,room:{...safeRoom(room,(members.results||[]).length),isYourRoom},member,...messagePage,members:(members.results||[]).map(x=>({visitorId:x.visitor_id,displayName:x.display_name,lastSeen:x.last_seen,role:x.is_admin||(isAdmin&&x.visitor_id===v)?'admin':'member',muted:!!x.muted,isCreator:x.visitor_id===room.creator_id||(!!room.creator_account_id&&x.member_account_id===room.creator_account_id)})),activity:(activityRows.results||[]).reverse(),blocked:(blockedRows.results||[]).map(x=>({visitorId:x.visitor_id,createdAt:x.created_at}))};
+ return {idempotentSend:true,room:{...safeRoom(room,(members.results||[]).length),isYourRoom},member,...messagePage,members:(members.results||[]).map(x=>({visitorId:x.visitor_id,displayName:x.display_name,lastSeen:x.last_seen,role:x.is_admin||(isAdmin&&x.visitor_id===v)?'admin':'member',muted:!!x.muted,isCreator:x.visitor_id===room.creator_id||(!!room.creator_account_id&&x.member_account_id===room.creator_account_id)})),...(master?{masterActivity:privateLog.results||[]}:{}),activity:(activityRows.results||[]).reverse(),blocked:(blockedRows.results||[]).map(x=>({visitorId:x.visitor_id,createdAt:x.created_at}))};
 }
 
 async function handleRequest({request,env,context}){
@@ -446,6 +465,8 @@ async function handleRequest({request,env,context}){
   }
   if(path[0]!=='rooms'||!path[1])return fail('Not found.',404);
   const id=path[1].toUpperCase(),room=await db.prepare('SELECT * FROM rooms WHERE id=? AND expires_at>?').bind(id,now()).first();if(!room)return fail('Room not found or expired.',404);
+  if(master)await ensureMasterActivity(db);
+  const logAdminAction=text=>master?masterActivity(db,id,text).run():activity(db,id,text);
      if(path.length===3&&path[2]==='live'&&method==='GET'){
     if(!env.REALTIME)return fail('Real-time service is not configured.',503);
     const m=await member(db,request,id);if(!m)return fail('Join this room first.',403);
@@ -473,7 +494,7 @@ if(path.length===2&&method==='GET'){
    if(!await admin(db,request,id,env))return fail('Only a room admin can generate an invite link.',403);
    const inviteToken=code(32);
    await db.prepare('INSERT OR REPLACE INTO room_admins(room_id,visitor_id,key_hash) VALUES(?,?,?)').bind(id,'__invite_token__',await digest(inviteToken)).run();
-   await activity(db,id,'A room invite link was generated or regenerated');
+   await logAdminAction('A room invite link was generated or regenerated');
    return json({inviteToken});
   }
   if(path.length===3&&path[2]==='username'&&method==='PATCH'){
@@ -626,7 +647,24 @@ if(path.length===2&&method==='GET'){
    const v=visitor(request),m=await member(db,request,id),account=await currentAccount(db,request);if(!m)return fail('Join this room first.',403);if(await db.prepare('SELECT 1 FROM muted WHERE room_id=? AND visitor_id=?').bind(id,v).first())return fail('You are muted in this room. You can still read messages.',403);const mid=Number(path[3]),row=await db.prepare('SELECT m.sender_id,m.kind,ba.account_id AS sender_account_id FROM messages m LEFT JOIN browser_accounts ba ON ba.visitor_id=m.sender_id WHERE m.id=? AND m.room_id=?').bind(mid,id).first();if(!row||row.kind==='event')return fail('Message not found.',404);if(row.sender_id!==v&&!(account&&row.sender_account_id===account.id))return fail('You can edit only your own messages.',403);const b=await request.json(),text=trim(b.text,255);if(!text)return fail('Message cannot be empty.');await db.prepare("UPDATE messages SET text=?,edited_at=? WHERE id=? AND room_id=?").bind(text,now(),mid,id).run();return json({ok:true});
   }
   if(path.length===4&&path[2]==='messages'&&method==='DELETE'){
-   const v=visitor(request),m=await member(db,request,id),account=await currentAccount(db,request);if(!m)return fail('Join this room first.',403);const mid=Number(path[3]),row=await db.prepare('SELECT m.sender_id,m.kind,ba.account_id AS sender_account_id FROM messages m LEFT JOIN browser_accounts ba ON ba.visitor_id=m.sender_id WHERE m.id=? AND m.room_id=?').bind(mid,id).first();if(!row)return fail('Message not found.',404);if(row.sender_id!==v&&!(account&&row.sender_account_id===account.id)&&!await admin(db,request,id,env))return fail('You can delete only your own messages.',403);await db.prepare('DELETE FROM messages WHERE id=? AND room_id=?').bind(mid,id).run();await activity(db,id,`${m.display_name} deleted a message`);return json({ok:true});
+   const mid=Number(path[3]);
+   if(master){
+    // Both statements are scoped to this room. A repeat delete creates no audit entry.
+    const [,removed]=await db.batch([
+     db.prepare('INSERT INTO master_activity(room_id,text,created_at) SELECT room_id,?,? FROM messages WHERE id=? AND room_id=?')
+      .bind(`Deleted message #${mid}`,now(),mid,id),
+     db.prepare('DELETE FROM messages WHERE id=? AND room_id=?').bind(mid,id)
+    ]);
+    return removed.meta.changes?json({ok:true}):fail('Message not found.',404);
+   }
+   const v=visitor(request),m=await member(db,request,id),account=await currentAccount(db,request);
+   if(!m)return fail('Join this room first.',403);
+   const row=await db.prepare('SELECT m.sender_id,m.kind,ba.account_id AS sender_account_id FROM messages m LEFT JOIN browser_accounts ba ON ba.visitor_id=m.sender_id WHERE m.id=? AND m.room_id=?').bind(mid,id).first();
+   if(!row)return fail('Message not found.',404);
+   if(row.sender_id!==v&&!(account&&row.sender_account_id===account.id)&&!await admin(db,request,id,env))return fail('You can delete only your own messages.',403);
+   await db.prepare('DELETE FROM messages WHERE id=? AND room_id=?').bind(mid,id).run();
+   await activity(db,id,`${m.display_name} deleted a message`);
+   return json({ok:true});
   }
   if(path.length===5&&path[2]==='messages'&&path[4]==='reactions'&&method==='POST'){
    const v=visitor(request),m=await member(db,request,id);if(!m)return fail('Join this room first.',403);if(await db.prepare('SELECT 1 FROM muted WHERE room_id=? AND visitor_id=?').bind(id,v).first())return fail('You are muted in this room. You can still read messages.',403);const mid=Number(path[3]),b=await request.json(),emoji=String(b.emoji||'');if(!['👍','❤️','😂','😮','😢','🎉'].includes(emoji))return fail('Unsupported reaction.');const exists=await db.prepare('SELECT 1 FROM messages WHERE id=? AND room_id=? AND kind!=\'event\'').bind(mid,id).first();if(!exists)return fail('Message not found.',404);const current=await db.prepare('SELECT 1 FROM message_reactions WHERE message_id=? AND visitor_id=? AND emoji=?').bind(mid,v,emoji).first();if(current)await db.prepare('DELETE FROM message_reactions WHERE message_id=? AND visitor_id=? AND emoji=?').bind(mid,v,emoji).run();else await db.prepare('INSERT INTO message_reactions(room_id,message_id,visitor_id,emoji,created_at) VALUES(?,?,?,?,?)').bind(id,mid,v,emoji,now()).run();return json({ok:true});
@@ -664,29 +702,29 @@ if(path.length===2&&method==='GET'){
    const extra=notices.length?', '+notices.join(', '):'';
    await db.prepare(`UPDATE rooms SET name=?,description=?,rules=?,expires_at=?${extra} WHERE id=?`)
     .bind(newName,trim(b.description,180),trim(b.rules,500),now()+mins*60000,...values,id).run();
-   await activity(db,id,`${actor?.display_name||'An admin'} updated room settings`);
+   await logAdminAction(`${actor?.display_name||'An admin'} updated room settings`);
    return json({room:{...await publicRoom(db,id),isYourRoom}});
   }
   if(path.length===3&&path[2]==='password'&&method==='PUT'){
-   if(!await admin(db,request,id,env))return fail('Only the room admin can change the password.',403);const actor=await member(db,request,id),b=await request.json(),p=trim(b.password,64);if(p&&p.length<8)return fail('Room passwords must be at least 8 characters.');const salt=p?code(16):null,hash=p?await passwordHash(p,salt):null;await db.prepare('UPDATE rooms SET password_salt=?,password_hash=? WHERE id=?').bind(salt,hash,id).run();await activity(db,id,`${actor?.display_name||'An admin'} ${p?'changed':'removed'} the room password`);return json({ok:true});
+   if(!await admin(db,request,id,env))return fail('Only the room admin can change the password.',403);const actor=await member(db,request,id),b=await request.json(),p=trim(b.password,64);if(p&&p.length<8)return fail('Room passwords must be at least 8 characters.');const salt=p?code(16):null,hash=p?await passwordHash(p,salt):null;await db.prepare('UPDATE rooms SET password_salt=?,password_hash=? WHERE id=?').bind(salt,hash,id).run();await logAdminAction(`${actor?.display_name||'An admin'} ${p?'changed':'removed'} the room password`);return json({ok:true});
   }
   if(path.length===3&&path[2]==='block'&&method==='POST'){
-   if(!await admin(db,request,id,env))return fail('Only the room admin can block members.',403);const actor=await member(db,request,id),b=await request.json(),target=String(b.targetId||'');if(!target)return fail('Choose a member to block.');if(target===visitor(request))return fail('You cannot block yourself.',400);if(await isRoomCreatorTarget(db,room,target))return fail('The room creator cannot be blocked.',403);const blocked=await db.prepare('SELECT display_name FROM members WHERE room_id=? AND visitor_id=?').bind(id,target).first();await db.batch([db.prepare('INSERT OR IGNORE INTO blocked(room_id,visitor_id,created_at) VALUES(?,?,?)').bind(id,target,now()),db.prepare('DELETE FROM members WHERE room_id=? AND visitor_id=?').bind(id,target),db.prepare('DELETE FROM room_admins WHERE room_id=? AND visitor_id=?').bind(id,target),db.prepare('DELETE FROM typing WHERE room_id=? AND visitor_id=?').bind(id,target)]);await activity(db,id,`${actor?.display_name||'An admin'} blocked ${blocked?.display_name||'a member'}`);return json({ok:true});
+   if(!await admin(db,request,id,env))return fail('Only the room admin can block members.',403);const actor=await member(db,request,id),b=await request.json(),target=String(b.targetId||'');if(!target)return fail('Choose a member to block.');if(target===visitor(request))return fail('You cannot block yourself.',400);if(await isRoomCreatorTarget(db,room,target))return fail('The room creator cannot be blocked.',403);const blocked=await db.prepare('SELECT display_name FROM members WHERE room_id=? AND visitor_id=?').bind(id,target).first();await db.batch([db.prepare('INSERT OR IGNORE INTO blocked(room_id,visitor_id,created_at) VALUES(?,?,?)').bind(id,target,now()),db.prepare('DELETE FROM members WHERE room_id=? AND visitor_id=?').bind(id,target),db.prepare('DELETE FROM room_admins WHERE room_id=? AND visitor_id=?').bind(id,target),db.prepare('DELETE FROM typing WHERE room_id=? AND visitor_id=?').bind(id,target)]);await logAdminAction(`${actor?.display_name||'An admin'} blocked ${blocked?.display_name||'a member'}`);return json({ok:true});
   }
   if(path.length===4&&path[2]==='blocked'&&method==='DELETE'){
-   if(!await admin(db,request,id,env))return fail('Only the room admin can unblock members.',403);await db.prepare('DELETE FROM blocked WHERE room_id=? AND visitor_id=?').bind(id,path[3]).run();await activity(db,id,'An admin unblocked a browser identity');return json({ok:true});
+   if(!await admin(db,request,id,env))return fail('Only the room admin can unblock members.',403);await db.prepare('DELETE FROM blocked WHERE room_id=? AND visitor_id=?').bind(id,path[3]).run();await logAdminAction('An admin unblocked a browser identity');return json({ok:true});
   }
   if(path.length===3&&path[2]==='admins'&&method==='POST'){
-   if(!await admin(db,request,id,env))return fail('Only the room admin can nominate admins.',403);const b=await request.json(),target=String(b.targetId||''),m=await db.prepare('SELECT display_name FROM members WHERE room_id=? AND visitor_id=?').bind(id,target).first();if(!m)return fail('That member is no longer in the room.');const key=code(8);await db.prepare('INSERT OR REPLACE INTO room_admins(room_id,visitor_id,key_hash) VALUES(?,?,?)').bind(id,target,await digest(key)).run();await activity(db,id,`${m.display_name} was made an admin`);return json({adminKey:key,displayName:m.display_name});
+   if(!await admin(db,request,id,env))return fail('Only the room admin can nominate admins.',403);const b=await request.json(),target=String(b.targetId||''),m=await db.prepare('SELECT display_name FROM members WHERE room_id=? AND visitor_id=?').bind(id,target).first();if(!m)return fail('That member is no longer in the room.');const key=code(8);await db.prepare('INSERT OR REPLACE INTO room_admins(room_id,visitor_id,key_hash) VALUES(?,?,?)').bind(id,target,await digest(key)).run();await logAdminAction(`${m.display_name} was made an admin`);return json({adminKey:key,displayName:m.display_name});
   }
   if(path.length===4&&path[2]==='admins'&&method==='DELETE'){
-   if(!await admin(db,request,id,env))return fail('Only a room admin can change admin roles.',403);const target=decodeURIComponent(path[3]);if(target===room.creator_id)return fail('The room creator cannot be demoted.',400);const row=await db.prepare('SELECT display_name FROM members WHERE room_id=? AND visitor_id=?').bind(id,target).first();if(!row)return fail('That member is no longer in the room.');const assigned=await db.prepare('SELECT 1 FROM room_admins WHERE room_id=? AND visitor_id=?').bind(id,target).first();if(!assigned)return fail('That member is not an admin.');const count=await db.prepare("SELECT COUNT(*) n FROM room_admins WHERE room_id=? AND visitor_id NOT IN ('__invite_token__','__admin_key__') AND substr(visitor_id,1,17)!='__invite_guest__:' AND substr(visitor_id,1,16)!='__member_only__:'").bind(id).first();if((count?.n||0)<=1)return fail('The last room admin cannot be demoted.',400);await db.prepare('DELETE FROM room_admins WHERE room_id=? AND visitor_id=?').bind(id,target).run();await activity(db,id,`${row.display_name} was demoted from admin`);return json({ok:true});
+   if(!await admin(db,request,id,env))return fail('Only a room admin can change admin roles.',403);const target=decodeURIComponent(path[3]);if(target===room.creator_id)return fail('The room creator cannot be demoted.',400);const row=await db.prepare('SELECT display_name FROM members WHERE room_id=? AND visitor_id=?').bind(id,target).first();if(!row)return fail('That member is no longer in the room.');const assigned=await db.prepare('SELECT 1 FROM room_admins WHERE room_id=? AND visitor_id=?').bind(id,target).first();if(!assigned)return fail('That member is not an admin.');const count=await db.prepare("SELECT COUNT(*) n FROM room_admins WHERE room_id=? AND visitor_id NOT IN ('__invite_token__','__admin_key__') AND substr(visitor_id,1,17)!='__invite_guest__:' AND substr(visitor_id,1,16)!='__member_only__:'").bind(id).first();if((count?.n||0)<=1)return fail('The last room admin cannot be demoted.',400);await db.prepare('DELETE FROM room_admins WHERE room_id=? AND visitor_id=?').bind(id,target).run();await logAdminAction(`${row.display_name} was demoted from admin`);return json({ok:true});
   }
   if(path.length===3&&path[2]==='mute'&&method==='POST'){
-   if(!await admin(db,request,id,env))return fail('Only the room admin can mute members.',403);const b=await request.json(),target=String(b.targetId||'');if(!target)return fail('Choose a member.');if(await isRoomCreatorTarget(db,room,target))return fail('The room creator cannot be muted.',403);const m=await db.prepare('SELECT display_name FROM members WHERE room_id=? AND visitor_id=?').bind(id,target).first();if(!m)return fail('That member is not in the room.');await db.prepare('INSERT OR IGNORE INTO muted(room_id,visitor_id,created_at) VALUES(?,?,?)').bind(id,target,now()).run();await activity(db,id,`${m.display_name} was muted`);return json({ok:true});
+   if(!await admin(db,request,id,env))return fail('Only the room admin can mute members.',403);const b=await request.json(),target=String(b.targetId||'');if(!target)return fail('Choose a member.');if(await isRoomCreatorTarget(db,room,target))return fail('The room creator cannot be muted.',403);const m=await db.prepare('SELECT display_name FROM members WHERE room_id=? AND visitor_id=?').bind(id,target).first();if(!m)return fail('That member is not in the room.');await db.prepare('INSERT OR IGNORE INTO muted(room_id,visitor_id,created_at) VALUES(?,?,?)').bind(id,target,now()).run();await logAdminAction(`${m.display_name} was muted`);return json({ok:true});
   }
   if(path.length===3&&path[2]==='unmute'&&method==='POST'){
-   if(!await admin(db,request,id,env))return fail('Only the room admin can unmute members.',403);const b=await request.json(),target=String(b.targetId||'');await db.prepare('DELETE FROM muted WHERE room_id=? AND visitor_id=?').bind(id,target).run();const m=await db.prepare('SELECT display_name FROM members WHERE room_id=? AND visitor_id=?').bind(id,target).first();await activity(db,id,`${m?.display_name||'A member'} was unmuted`);return json({ok:true});
+   if(!await admin(db,request,id,env))return fail('Only the room admin can unmute members.',403);const b=await request.json(),target=String(b.targetId||'');await db.prepare('DELETE FROM muted WHERE room_id=? AND visitor_id=?').bind(id,target).run();const m=await db.prepare('SELECT display_name FROM members WHERE room_id=? AND visitor_id=?').bind(id,target).first();await logAdminAction(`${m?.display_name||'A member'} was unmuted`);return json({ok:true});
   }
   if(path.length===2&&method==='DELETE'){
    const owner=await db.prepare('SELECT creator_id,creator_account_id FROM rooms WHERE id=?').bind(id).first(),account=await currentAccount(db,request),key=request.headers.get('X-Admin-Key')||'';
