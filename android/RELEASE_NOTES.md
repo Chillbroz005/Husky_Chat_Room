@@ -1,1 +1,4 @@
-- Husky Beta can be installed alongside Husky.
+- See the date above each day’s messages.
+- Press Back in chat to return to Rooms without leaving.
+- Press Back again within two seconds to exit.
+- Ignore duplicate Back events.

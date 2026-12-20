@@ -246,6 +246,7 @@ public final class MainActivity extends Activity {
     private String myDisplayName = "";
     private long replyToId = 0;
     private String rendered = "";
+    private final List<TextView> dayLabels = new ArrayList<>();
     private final Map<Long, View> messageViews = new HashMap<>();
     private final Map<Long, String> messageViewKeys = new HashMap<>();
     private final Map<String, List<PendingMessage>> pendingMessages = new HashMap<>();
@@ -464,6 +465,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onStop() {
+        navigation.reset();
         developerCaptureAttempt++;
         developerCaptureProfile = null;
         roomTimingKey = null;
@@ -487,12 +489,14 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
 
-    @Override public boolean onKeyUp(int keyCode, KeyEvent event) {
-        if (Build.VERSION.SDK_INT < 33 && keyCode == KeyEvent.KEYCODE_BACK && !event.isCanceled()) {
-            navigateBack();
-            return true;
-        }
-        return super.onKeyUp(keyCode, event);
+    private final ChatNavigation navigation = new ChatNavigation();
+
+    // Legacy system Back and the Android 13+ dispatcher share one handler.
+    // API 33+ already registers OnBackInvokedCallback in onCreate. This handles older devices.
+    @android.annotation.SuppressLint("GestureBackNavigation")
+    @SuppressWarnings("deprecation")
+    @Override public void onBackPressed() {
+        navigateBack();
     }
 
     private void navigateBack() {
@@ -501,6 +505,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if (openingRoom) {
+            navigation.back(true, SystemClock.elapsedRealtime());
             showRooms();
             return;
         }
@@ -524,9 +529,16 @@ public final class MainActivity extends Activity {
             pickerDrawer.setVisibility(View.GONE);
             return;
         }
-        if (roomId != null) {
-            busy = false;
-            leaveRoom(false);
+        if (roomId != null || roomsVisible) {
+            switch (navigation.back(roomId != null, SystemClock.elapsedRealtime())) {
+                case ROOMS -> {
+                    busy = false;
+                    leaveRoom(false);
+                }
+                case PROMPT -> toast("Press back again to exit");
+                case MINIMIZE -> moveTaskToBack(true);
+                case IGNORE -> { }
+            }
             return;
         }
         if (busy) return;
@@ -1540,6 +1552,7 @@ public final class MainActivity extends Activity {
         boolean reuseRoomScreen = openingRoom;
         openingRoom = false;
         roomsVisible = false;
+        navigation.reset();
         roomId = room.optString("id");
         screenshotRoomId = accountKey().equals(developerCaptureProfile) ? roomId : null;
         developerCaptureProfile = null;
@@ -1560,6 +1573,7 @@ public final class MainActivity extends Activity {
         }
         rendered = "";
         roomSearch = null;
+        dayLabels.clear();
         messageViews.clear();
         messageViewKeys.clear();
         pendingRoomKey = accountKey() + "|" + roomId;
@@ -2502,6 +2516,9 @@ public final class MainActivity extends Activity {
         }
         if (messageViews.isEmpty()) messages.removeAllViews();
         int messageIndex = 0;
+        int days = 0;
+        java.time.LocalDate previousDay = null;
+        java.time.ZoneId zone = java.time.ZoneId.systemDefault();
 
         if (entries == null || entries.length() == 0) {
             TextView empty = label("No messages yet. Say hello!", 13, cMuted());
@@ -2518,6 +2535,29 @@ public final class MainActivity extends Activity {
                 String kind = message.optString("kind", "text");
                 if (!wanted.contains(message.optLong("id"))) continue;
                 long messageId = message.optLong("id");
+                long timestamp = message.optLong("createdAt");
+                if (timestamp > 0) {
+                    java.time.LocalDate day = java.time.Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate();
+                    if (!day.equals(previousDay)) {
+                        if (days == dayLabels.size()) {
+                            TextView chip = label("", 12, cMuted(), true);
+                            chip.setBackground(shape(cEvent(), 10));
+                            chip.setPadding(dp(10), dp(4), dp(10), dp(4));
+                            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+                            lp.gravity = Gravity.CENTER_HORIZONTAL;
+                            lp.setMargins(0, dp(8), 0, dp(8));
+                            chip.setLayoutParams(lp);
+                            dayLabels.add(chip);
+                        }
+                        TextView chip = dayLabels.get(days++);
+                        if (!day.equals(chip.getTag())) {
+                            chip.setTag(day);
+                            chip.setText(day.format(java.time.format.DateTimeFormatter.ofPattern("d MMMM uuuu")));
+                        }
+                        placeMessageView(chip, messageIndex++);
+                        previousDay = day;
+                    }
+                }
                 JSONObject quoted = byId.get(message.optLong("replyToId"));
                 String viewKey = message.toString() + (quoted == null ? "" : quoted.toString());
                 View existing = messageViews.get(messageId);
@@ -2617,6 +2657,7 @@ public final class MainActivity extends Activity {
                 rememberMessageView(messageId, viewKey, bubble, messageIndex++);
             }
         }
+        while (dayLabels.size() > days) messages.removeView(dayLabels.remove(dayLabels.size() - 1));
         appendPendingMessages();
         if (selectedBubble != null && selectedBubble.getParent() != messages) clearMessageSelection();
         if (roomSearch != null) {
@@ -4617,6 +4658,7 @@ public final class MainActivity extends Activity {
     }
 
     private LinearLayout openScreen(String title, String detail, Consumer<LinearLayout> populate) {
+        navigation.reset();
         finishScreenTransition();
         hideKeyboard();
         ViewGroup content = findViewById(android.R.id.content);
