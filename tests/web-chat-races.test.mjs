@@ -121,3 +121,15 @@ test('web Google sign-in offers retry when unavailable and renders on recovery',
   assert.equal(id.config.client_id,'client');
   assert.equal(slot.items.length,0);
 });
+
+test('room and master activity display both timestamp formats in local time',()=>{
+  const c=setup(['formatActivityDate','renderActivity'],{esc:String});
+  const time=new Date(2026,11,20,21,45).getTime();
+  for(const row of [{createdAt:time},{created_at:time},{createdAt:String(time)}]){
+    assert.match(c.formatActivityDate(row),/20 Dec 2026.*9:45.*pm/i);
+    c.renderActivity([row]);
+    assert.doesNotMatch(c.$('activity-log').innerHTML,/Invalid Date|Time unavailable/);
+  }
+  for(const row of [{},{createdAt:'bad'}])assert.equal(c.formatActivityDate(row),'Time unavailable');
+  assert.equal((source.match(/esc\(formatActivityDate\(a\)\)/g)||[]).length,3);
+});
