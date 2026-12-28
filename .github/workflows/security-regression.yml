@@ -17,6 +17,22 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+      - name: Check for committed Firebase keys
+        env:
+          FIRE_BASE_API: ${{ github.event_name == 'push' && secrets.FIRE_BASE_API || '' }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re, subprocess
+          key = os.environ.get("FIRE_BASE_API", "").strip().encode()
+          files = subprocess.check_output(["git", "ls-files", "-z"]).split(b"\0")
+          for name in filter(None, files):
+              path = pathlib.Path(os.fsdecode(name))
+              if path.is_symlink() or not path.is_file():
+                  continue
+              data = path.read_bytes()
+              if path.name == "firebase-config.js" or (key and key in data) or re.search(rb"AIza[0-9A-Za-z_-]{35}", data):
+                  raise SystemExit("Remove the tracked Firebase configuration or Google API key before release.")
+          PY
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
