@@ -3,7 +3,9 @@ plugins {
 }
 
 def betaBuild = providers.gradleProperty('huskyBeta').orElse('false').get().toBoolean()
+def playBuild = providers.gradleProperty('huskyPlay').orElse('false').get().toBoolean()
 android {
+    if (playBuild) sourceSets.release.manifest.srcFile 'src/play/AndroidManifest.xml'
     namespace 'com.chillbroz.huskychat'
     compileSdk 36
     def backendUrl = providers.gradleProperty('huskyBackendUrl').getOrElse('').trim() ?: 'https://chat-room-ee5.pages.dev'
@@ -28,6 +30,7 @@ android {
         targetSdk 36
         versionCode providers.gradleProperty('huskyVersionCode').orElse('4').get().toInteger()
         versionName providers.gradleProperty('huskyVersionName').orElse('0.2.2').get()
+        buildConfigField 'boolean', 'PLAY_BUILD', playBuild.toString()
         buildConfigField 'String', 'BACKEND_URL', '"' + backendUrl.replace('\\', '\\\\').replace('"', '\\"') + '"'
     }
 

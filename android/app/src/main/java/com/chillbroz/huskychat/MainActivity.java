@@ -3614,7 +3614,7 @@ public final class MainActivity extends Activity {
             this::showHelpFaq));
 
         settings.addView(settingsRow("🔄", "Updates",
-            "Current v" + BuildConfig.VERSION_NAME + " · Check GitHub releases",
+            "Current v" + BuildConfig.VERSION_NAME + (BuildConfig.PLAY_BUILD ? " · Google Play" : " · Check GitHub releases"),
             () -> checkForUpdates(false)));
 
         settings.addView(settingsRow("🌐", "Open in browser",
@@ -4321,6 +4321,17 @@ public final class MainActivity extends Activity {
     private static final boolean BETA_BUILD = BuildConfig.APPLICATION_ID.endsWith(".beta");
 
     private void checkForUpdates(boolean silent) {
+        if (BuildConfig.PLAY_BUILD) {
+            if (!silent) {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(
+                        "https://play.google.com/store/apps/details?id=" + getPackageName())));
+                } catch (android.content.ActivityNotFoundException e) {
+                    toast("Open Google Play to check for updates.");
+                }
+            }
+            return;
+        }
         if (silent && checkedUpdates) return;
         checkedUpdates = true;
         if (!silent) toast("Checking GitHub releases…");

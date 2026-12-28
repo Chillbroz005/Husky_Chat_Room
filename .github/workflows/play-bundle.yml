@@ -59,8 +59,13 @@ jobs:
           HUSKY_UPLOAD_KEYSTORE="$(mktemp "$RUNNER_TEMP/husky-upload.XXXXXX")"
           trap 'rm -f "$HUSKY_UPLOAD_KEYSTORE"' EXIT
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$HUSKY_UPLOAD_KEYSTORE"
-          gradle --no-daemon :app:bundleRelease "-PhuskyBackendUrl=$HUSKY_BACKEND_URL" \
+          gradle --no-daemon :app:bundleRelease -PhuskyPlay=true "-PhuskyBackendUrl=$HUSKY_BACKEND_URL" \
             "-PhuskyVersionCode=$version_code" "-PhuskyVersionName=$version_name"
+          unzip -p app/build/outputs/bundle/release/app-release.aab base/manifest/AndroidManifest.xml > "$RUNNER_TEMP/play-manifest.pb"
+          if grep -aE 'REQUEST_INSTALL_PACKAGES|ApkFileProvider' "$RUNNER_TEMP/play-manifest.pb" >/dev/null; then
+            echo 'Play bundle contains a sideloading component' >&2
+            exit 1
+          fi
           bundle=app/build/outputs/bundle/release/app-release.aab
           jarsigner -verify "$bundle"
           keytool -printcert -jarfile "$bundle" | grep 'SHA256:'

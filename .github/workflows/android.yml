@@ -50,7 +50,7 @@ jobs:
           if-no-files-found: error
 
   github-release:
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/android-v'))
+    if: github.event_name != 'pull_request' && ((github.ref == 'refs/heads/main' && !contains(github.event.head_commit.message, '[play-only]')) || startsWith(github.ref, 'refs/tags/android-v'))
     needs: android
     runs-on: ubuntu-latest
     permissions:
@@ -169,8 +169,13 @@ jobs:
           HUSKY_UPLOAD_KEYSTORE="$(mktemp "$RUNNER_TEMP/husky-upload.XXXXXX")"
           trap 'rm -f "$HUSKY_UPLOAD_KEYSTORE"' EXIT
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$HUSKY_UPLOAD_KEYSTORE"
-          gradle --no-daemon :app:bundleRelease "-PhuskyBackendUrl=$HUSKY_BACKEND_URL" \
+          gradle --no-daemon :app:bundleRelease -PhuskyPlay=true "-PhuskyBackendUrl=$HUSKY_BACKEND_URL" \
             "-PhuskyVersionCode=$version_code" "-PhuskyVersionName=$version_name"
+          unzip -p app/build/outputs/bundle/release/app-release.aab base/manifest/AndroidManifest.xml > "$RUNNER_TEMP/play-manifest.pb"
+          if grep -aE 'REQUEST_INSTALL_PACKAGES|ApkFileProvider' "$RUNNER_TEMP/play-manifest.pb" >/dev/null; then
+            echo 'Play bundle contains a sideloading component' >&2
+            exit 1
+          fi
       - name: Release to internal testers
         uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
         with:
